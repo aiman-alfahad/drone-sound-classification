@@ -5,42 +5,40 @@
 <title>Drone sound classification · Aiman Al-Fahad</title>
 <style>
 body{font:17px/1.55 system-ui;background:#f2f7f5;color:#173c32;max-width:800px;width:90%;margin:6vh auto}a{color:#006452}h1{font-size:clamp(32px,5vw,54px);letter-spacing:-.05em;line-height:1.1}main{padding:24px;background:white;border:1px solid #c5d8d1;border-radius:18px}input,button{font:inherit;margin:10px 0;max-width:100%}button,input::file-selector-button{background:#006452;color:white;border:0;border-radius:8px;padding:10px 16px;cursor:pointer}output{display:block;margin:18px 0;font-weight:650}meter{width:100%;height:24px}small{display:block;color:#426458}h2{font-size:20px}
+output{padding:18px;background:#edf3f1;border-radius:12px;font-size:clamp(20px,3vw,28px);line-height:1.4;white-space:pre-line;overflow-wrap:anywhere}output[data-state=drone]{background:#ffedc9;color:#733600}output[data-state=noise]{background:#d5f5e8;color:#004d37}output[data-state=error]{background:#ffe8e8;color:#8b2020}input{display:block}h1{margin:14px 0}main{padding:18px}button{margin-right:6px}
 </style>
 <a href="https://github.com/aiman-alfahad/drone-sound-classification">View Python source ↗</a>
 <h1>Drone sound classification</h1>
 <p>Compare drone sounds and background noise using a logistic regression model trained on normalized autocorrelation features.</p>
 <main>
-<label for="wav">Choose a WAV recording</label>
-<small>Mono · 16-bit PCM · 24 kHz · 0.5–1 second. Audio stays on this device.</small>
-<input type="file" id="wav" accept=".wav,audio/wav">
-<h2>Try a held-out example</h2>
-<button id="sample">Classify a background recording</button>
-<small>Uses the recording’s 16 stored features. No raw audio is included.</small>
-<output id="result" aria-live="polite">Choose a file or try the example.</output>
+<label for="wav">Choose a recording · اختر تسجيلًا</label>
+<small>WAV, MP3 or other browser-supported audio · 0.5–60 seconds · processed locally</small>
+<input type="file" id="wav" accept="audio/*,.wav,.mp3,.m4a">
+<output id="result" aria-live="polite">Select a file or try an example below.</output>
 <meter id="score" min="0" max="1" hidden aria-label="Drone score"></meter>
+<h2>Try a held-out example</h2>
+<button id="drone">Drone · درون</button>
+<button id="sample">Noise · ضوضاء</button>
+<small>Examples use stored features, without raw audio. Scores of 0.5 or higher indicate drone. Longer recordings use the mean score across one-second windows.</small>
 </main>
 <p>Held-out accuracy: 97.26% (355 of 365 clips). Scores are model outputs, not calibrated probabilities. Performance on new environments may differ.</p>
 <script>
+const drone=[0.9260857,0.786196,0.7027969,0.6755402,0.5362683,0.4196558,0.2362556,0.0686118,-0.1027367,-0.0645642,-0.1831331,-0.4554279,-0.0816075,0.5716901,-0.0155843,0.3936682];
 const example=[0.9961808862913811,0.9861809252361378,0.9731721908933257,0.9599002717787422,0.9346696787913112,0.906665810579549,0.8453479410264355,0.7934475474850508,0.7049941184670295,0.6233114894004542,0.463053134827351,0.3299240877091057,0.12846996142363815,0.02303499857521414,-0.211245464201598,-0.42163675874268064];
 const file=document.querySelector('#wav'),result=document.querySelector('#result'),meter=document.querySelector('#score');
 const model=fetch('model.json').then(r=>r.json());
 let request=0;
-function readWav(buffer){
-  const data=new DataView(buffer);
-  const tag=i=>String.fromCharCode(...new Uint8Array(buffer,i,4));
-  const u16=i=>data.getUint16(i,true),u32=i=>data.getUint32(i,true);
-  if(tag(0)!=='RIFF'||tag(8)!=='WAVE')throw Error('Invalid WAV file');
-  let format=false,offset=0,length=0;
-  for(let i=12;i+8<=data.byteLength;){
-    const size=u32(i+4),start=i+8;
-    if(start+size>data.byteLength)throw Error('Truncated WAV file');
-    if(tag(i)==='fmt '){
-      format=size>=16&&u16(start)===1&&u16(start+2)===1&&u32(start+4)===24000&&u16(start+14)===16;
-    }else if(tag(i)==='data'){offset=start;length=size;break;}
-    i=start+size+size%2;
+async function readAudio(wav){
+  if(wav.size>25000000)throw Error('Choose a file under 25 MB');
+  const context=new OfflineAudioContext(1,24000,24000);
+  const audio=await context.decodeAudioData(await wav.arrayBuffer());
+  if(audio.length<12000||audio.length>1440000)throw Error('Choose a recording between 0.5 and 60 seconds');
+  const mono=new Float64Array(audio.length);
+  for(let channel=0;channel<audio.numberOfChannels;channel++){
+    const samples=audio.getChannelData(channel);
+    for(let i=0;i<mono.length;i++)mono[i]+=samples[i]/audio.numberOfChannels;
   }
-  if(!format||length<24000||length>48000||length%2)throw Error('Expected 0.5–1 second of mono 16-bit PCM at 24 kHz');
-  return Array.from({length:length/2},(_,i)=>data.getInt16(offset+i*2,true));
+  return mono;
 }
 function features(x,lags){
   const mean=x.reduce((a,b)=>a+b,0)/x.length;
@@ -53,21 +51,42 @@ function features(x,lags){
     return sum/energy;
   });
 }
-async function classify(wav){
+function probability(values,weights){
+  const logit=values.reduce((s,v,i)=>s+v*weights[i+1],weights[0]);
+  return 1/(1+Math.exp(-logit));
+}
+async function classify(wav,exampleValues){
   const id=++request;
-  meter.hidden=true;result.textContent='Analyzing…';
+  const name=wav?wav.name:'Example · مثال';
+  meter.hidden=true;result.dataset.state='';result.textContent='Analyzing… '+name;
   try{
     const {weights,lags}=await model;
-    if(wav&&wav.size>2000000)throw Error('Choose a WAV file under 2 MB');
-    const values=wav?features(readWav(await wav.arrayBuffer()),lags):example;
-    const logit=values.reduce((s,v,i)=>s+v*weights[i+1],weights[0]);
-    const score=1/(1+Math.exp(-logit));
+    let score;
+    if(wav){
+      const x=await readAudio(wav);
+      const scores=[];
+      const count=Math.max(1,Math.round(x.length/24000));
+      for(let i=0;i<count;i++){
+        const clip=x.subarray(Math.round(i*x.length/count),Math.round((i+1)*x.length/count));
+        if(clip.every(v=>v===clip[0]))continue;
+        scores.push(probability(features(clip,lags),weights));
+      }
+      if(!scores.length)throw Error('Silent or constant signal');
+      score=scores.reduce((a,b)=>a+b,0)/scores.length;
+    }else score=probability(exampleValues,weights);
     if(id!==request)return;
-    result.textContent=(logit>=0?'Drone':'Background noise')+' · Drone score: '+score.toFixed(3);
+    const isDrone=score>=0.5;
+    result.dataset.state=isDrone?'drone':'noise';
+    result.textContent=(isDrone?'Drone · درون':'Background noise · ضوضاء خلفية')+'\nDrone score: '+score.toFixed(4)+'\n'+name;
     meter.value=score;meter.hidden=false;
-  }catch(error){if(id===request)result.textContent=error.message;}
+  }catch(error){
+    if(id!==request)return;
+    result.dataset.state='error';
+    result.textContent='Cannot analyze · تعذّر التحليل\n'+name+'\n'+error.message;
+  }
 }
 file.onchange=()=>{if(file.files.length)classify(file.files[0]);};
-document.querySelector('#sample').onclick=()=>{file.value='';classify(null);};
+document.querySelector('#sample').onclick=()=>{file.value='';classify(null,example);};
+document.querySelector('#drone').onclick=()=>{file.value='';classify(null,drone);};
 </script>
 </html>
