@@ -1,4 +1,4 @@
-name: Chat tests
+name: Drone classifier tests
 on: [push, pull_request]
 permissions:
   contents: read
